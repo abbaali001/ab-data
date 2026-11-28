@@ -24,7 +24,7 @@ jobs:
         run: flutter create --project-name ab_data --platforms android build_app
 
       - name: Copy AB Data code
-        run: cp lib/main.dart build_app/lib/main.dart
+        run: cp lib/main.dart/main.dart build_app/lib/main.dart
 
       - name: Build APK
         working-directory: build_app
