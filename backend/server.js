@@ -1,4 +1,3 @@
-
 const express = require("express");
 const cors = require("cors");
 
@@ -7,45 +6,53 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// Home route
+const VTU_BASE_URL = "https://sandbox.vtu.ng/v1";
+
 app.get("/", (req, res) => {
-  res.status(200).json({
+  res.json({
     success: true,
     name: "AB Data",
-    message: "Welcome to AB Data VTU API",
-    version: "1.0.0"
+    message: "Welcome to AB Data VTU API"
   });
 });
 
-// Health check
 app.get("/api/health", (req, res) => {
-  res.status(200).json({
+  res.json({
     success: true,
     server: "online",
     message: "AB Data backend is running"
   });
 });
 
-// App information
-app.get("/api/info", (req, res) => {
-  res.status(200).json({
-    app: "AB Data",
-    services: [
-      "Data",
-      "Airtime",
-      "Wallet",
-      "Cable TV",
-      "Electricity"
-    ]
-  });
-});
+// VTU.ng catalog
+app.get("/api/vtu/catalog", async (req, res) => {
+  try {
+    const secretKey = process.env.VTU_SECRET_KEY;
 
-// Unknown route
-app.use((req, res) => {
-  res.status(404).json({
-    success: false,
-    message: "API route not found"
-  });
+    if (!secretKey) {
+      return res.status(500).json({
+        success: false,
+        message: "VTU API key is not configured"
+      });
+    }
+
+    const response = await fetch(`${VTU_BASE_URL}/bills/catalog`, {
+      method: "GET",
+      headers: {
+        "Authorization": `Bearer ${secretKey}`,
+        "Accept": "application/json"
+      }
+    });
+
+    const data = await response.json();
+
+    return res.status(response.status).json(data);
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: "Unable to connect to VTU provider"
+    });
+  }
 });
 
 const PORT = process.env.PORT || 3000;
