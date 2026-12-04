@@ -1,6 +1,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/material.dart';
 
 void main() {
@@ -77,11 +78,13 @@ class HomePage extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 25),
-            const Text('Our Services',
-                style: TextStyle(
-                  fontSize: 21,
-                  fontWeight: FontWeight.bold,
-                )),
+            const Text(
+              'Our Services',
+              style: TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
             const SizedBox(height: 15),
             Expanded(
               child: GridView.builder(
@@ -156,7 +159,10 @@ class _DataPageState extends State<DataPage> {
   List<dynamic> plans = [];
   String? selectedPlan;
   bool loading = false;
+  bool purchasing = false;
   String? errorMessage;
+
+  final phoneController = TextEditingController();
 
   final networks = {
     'mtn': 'MTN',
@@ -172,6 +178,30 @@ class _DataPageState extends State<DataPage> {
     loadPlans();
   }
 
+  @override
+  void dispose() {
+    phoneController.dispose();
+    super.dispose();
+  }
+
+  String createIdempotencyKey() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+    final hex = bytes.map(
+      (b) => b.toRadixString(16).padLeft(2, '0'),
+    ).join();
+
+    return '${hex.substring(0, 8)}-'
+        '${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-'
+        '${hex.substring(16, 20)}-'
+        '${hex.substring(20, 32)}';
+  }
+
   Future<void> loadPlans() async {
     setState(() {
       loading = true;
@@ -181,7 +211,7 @@ class _DataPageState extends State<DataPage> {
     });
 
     final client = HttpClient();
-    client.connectionTimeout = const Duration(seconds: 30);
+    client.connectionTimeout = const Duration(seconds: 60);
 
     try {
       final uri = Uri.parse(
@@ -226,6 +256,134 @@ class _DataPageState extends State<DataPage> {
     }
   }
 
+  Future<void> purchaseData() async {
+    final phone = phoneController.text.trim();
+
+    if (!RegExp(r'^\+?[0-9]{10,14}$').hasMatch(phone)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter a valid phone number.'),
+        ),
+      );
+      return;
+    }
+
+    if (selectedPlan == null) return;
+
+    setState(() {
+      purchasing = true;
+    });
+
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 60);
+
+    try {
+      final uri = Uri.parse(
+        '$apiUrl/api/vtu/purchase-data',
+      );
+
+      final request = await client.postUrl(uri);
+
+      request.headers.contentType = ContentType.json;
+      request.headers.set(
+        HttpHeaders.acceptHeader,
+        'application/json',
+      );
+
+      final idempotencyKey = createIdempotencyKey();
+
+      request.write(jsonEncode({
+        'network': network,
+        'phone': phone,
+        'variation_code': selectedPlan,
+        'idempotencyKey': idempotencyKey,
+      }));
+
+      final response = await request.close();
+      final body = await response.transform(utf8.decoder).join();
+
+      dynamic result;
+
+      try {
+        result = jsonDecode(body);
+      } catch (_) {
+        throw Exception('Invalid server response');
+      }
+
+      if (response.statusCode != 201) {
+        final message = result is Map
+            ? result['message']?.toString()
+            : null;
+
+        throw Exception(
+          message ?? 'Purchase request failed: ${response.statusCode}',
+        );
+      }
+
+      if (!mounted) return;
+
+      final transaction = result is Map
+          ? result['transaction']
+          : null;
+
+      final status = transaction is Map
+          ? transaction['status']?.toString() ?? 'processing'
+          : 'processing';
+
+      final reference = transaction is Map
+          ? transaction['reference']?.toString() ?? 'Not provided'
+          : 'Not provided';
+
+      final message = result is Map
+          ? result['message']?.toString() ??
+              'Your data purchase request was received.'
+          : 'Your data purchase request was received.';
+
+      await showDialog(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Purchase Request Sent'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(message),
+              const SizedBox(height: 12),
+              Text('Status: $status'),
+              const SizedBox(height: 6),
+              Text('Reference: $reference'),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.toString().replaceFirst('Exception: ', ''),
+          ),
+        ),
+      );
+    } finally {
+      client.close(force: true);
+
+      if (mounted) {
+        setState(() {
+          purchasing = false;
+        });
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -259,16 +417,36 @@ class _DataPageState extends State<DataPage> {
                   child: Text(entry.value),
                 );
               }).toList(),
-              onChanged: (value) {
-                if (value != null) {
-                  setState(() {
-                    network = value;
-                  });
-                  loadPlans();
-                }
-              },
+              onChanged: purchasing
+                  ? null
+                  : (value) {
+                      if (value != null) {
+                        setState(() {
+                          network = value;
+                        });
+                        loadPlans();
+                      }
+                    },
             ),
-            const SizedBox(height: 20),
+            const SizedBox(height: 18),
+            const Text(
+              'Phone Number',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                hintText: 'Enter recipient phone number',
+                prefixIcon: Icon(Icons.phone),
+              ),
+            ),
+            const SizedBox(height: 18),
             const Text(
               'Available Data Plans',
               style: TextStyle(
@@ -279,7 +457,9 @@ class _DataPageState extends State<DataPage> {
             const SizedBox(height: 10),
             Expanded(
               child: loading
-                  ? const Center(child: CircularProgressIndicator())
+                  ? const Center(
+                      child: CircularProgressIndicator(),
+                    )
                   : errorMessage != null
                       ? Center(
                           child: Column(
@@ -312,22 +492,28 @@ class _DataPageState extends State<DataPage> {
                                       Icons.wifi,
                                       color: navy,
                                     ),
-                                    title: Text(plan['name'].toString()),
+                                    title: Text(
+                                      plan['name'].toString(),
+                                    ),
                                     subtitle: Text('₦$amount'),
                                     trailing: Radio<String>(
                                       value: code,
                                       groupValue: selectedPlan,
-                                      onChanged: (value) {
-                                        setState(() {
-                                          selectedPlan = value;
-                                        });
-                                      },
+                                      onChanged: purchasing
+                                          ? null
+                                          : (value) {
+                                              setState(() {
+                                                selectedPlan = value;
+                                              });
+                                            },
                                     ),
-                                    onTap: () {
-                                      setState(() {
-                                        selectedPlan = code;
-                                      });
-                                    },
+                                    onTap: purchasing
+                                        ? null
+                                        : () {
+                                            setState(() {
+                                              selectedPlan = code;
+                                            });
+                                          },
                                   ),
                                 );
                               },
@@ -341,18 +527,21 @@ class _DataPageState extends State<DataPage> {
                   foregroundColor: Colors.white,
                   padding: const EdgeInsets.all(16),
                 ),
-                onPressed: selectedPlan == null
+                onPressed: selectedPlan == null ||
+                        purchasing ||
+                        loading
                     ? null
-                    : () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Data purchase will be enabled after payment setup.',
-                            ),
-                          ),
-                        );
-                      },
-                child: const Text('Continue'),
+                    : purchaseData,
+                child: purchasing
+                    ? const SizedBox(
+                        height: 22,
+                        width: 22,
+                        child: CircularProgressIndicator(
+                          color: Colors.white,
+                          strokeWidth: 2,
+                        ),
+                      )
+                    : const Text('Continue'),
               ),
             ),
           ],
