@@ -23,6 +23,10 @@ jobs:
       - name: Create Android project
         run: flutter create --project-name ab_data --platforms android build_app
 
+      - name: Add Internet Permission
+        run: |
+          sed -i '/<application/i\    <uses-permission android:name="android.permission.INTERNET" />' build_app/android/app/src/main/AndroidManifest.xml
+
       - name: Copy AB Data code
         run: cp lib/main.dart/main.dart build_app/lib/main.dart
 
@@ -37,5 +41,4 @@ jobs:
         with:
           name: AB-Data-APK
           path: build_app/build/app/outputs/flutter-apk/app-release.apk
-
           
